@@ -1,0 +1,62 @@
+% Diagrama de bloques de control: las dos arquitecturas, mostrando qué señales cruzan la red Wi-Fi.
+\documentclass[tikz,border=3pt]{standalone}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{mathptmx}
+\usepackage{amsmath}
+\usetikzlibrary{arrows.meta,calc,positioning}
+\begin{document}
+\begin{tikzpicture}[x=1mm,y=1mm,>={Latex[length=3.5pt]},font=\scriptsize,
+  bl/.style={draw,thick,fill=white,minimum height=8mm,align=center,inner sep=2pt},
+  sum/.style={draw,thick,circle,fill=white,inner sep=0pt,minimum size=4mm},
+  s/.style={->,thick},
+  w/.style={->,thick,dashed}]
+\newcommand{\banda}[2]{%
+  \fill[gray!15] (84,#1) rectangle (102,#2);
+  \node[gray!60!black,font=\scriptsize\bfseries,align=center] at (93,#1-3) {red\\Wi-Fi};
+  \node[gray!60!black,font=\scriptsize\bfseries] at (40,#1-2) {PC (RobotVision)};
+  \node[gray!60!black,font=\scriptsize\bfseries] at (140,#1-2) {Robot (ESP32 de motores y cámara)};}
+\newcommand{\externo}[1]{%
+  \node[bl] (vis#1) at (12,#1+12) {Visión\\(Sec.~IV)};
+  \node[bl] (pid#1) at (36,#1+12) {PID de\\seguimiento};
+  \node[bl] (rep#1) at (60,#1+12) {Reparto\\base$\pm\Delta$};
+  \node[bl,fill=blue!5] (cam#1) at (150,#1+12) {Cámara\\ESP32-S3};
+  \draw[s] (vis#1) -- node[above]{$e_n,\varphi$} (pid#1);
+  \draw[s] (pid#1) -- node[above]{$\Delta$} (rep#1);
+  \draw[w] (cam#1.north) -- ++(0,5) -| node[above,pos=0.25]{video MJPEG, 25 cuadros/s} (vis#1.north);}
+% ================= (a) remota
+\banda{34}{-26}
+\node[anchor=west,font=\footnotesize\bfseries] at (0,40) {(a) Arquitectura remota: el lazo de velocidad cruza la red dos veces};
+\externo{0}
+\node[sum] (sa) at (60,-4) {};
+\node[bl,fill=orange!10] (pi) at (74,-4) {PI de\\velocidad};
+\node[bl] (mot) at (118,-4) {TB6612\\+ N20};
+\node[bl] (enc) at (140,-4) {Encoder\\140 cuentas};
+\node[bl] (kal) at (140,-18) {Kalman\\$K=0{,}4375$};
+\draw[s] (rep0) -- node[right]{$r_L,r_R$} (sa);
+\draw[s] (sa) -- (pi);
+\draw[w,orange!80!black] (pi) -- node[above,black]{PWM} node[below,black,align=center]{HTTP, TCP\\nueva por paso} (mot);
+\draw[s] (mot) -- (enc);
+\draw[s] (enc) -- (kal);
+\draw[w,orange!80!black] (kal) -- node[above,black]{RPM (UDP, cada 20 ms)} (60,-18) -- node[left,pos=0.8]{$-$} (sa);
+\draw[s,gray] (mot.north) -- ++(0,6) -| node[above,pos=0.2,gray!60!black]{movimiento} (cam0.south);
+% ================= (b) local
+\begin{scope}[yshift=-70mm]
+\banda{34}{-26}
+\node[anchor=west,font=\footnotesize\bfseries] at (0,40) {(b) Arquitectura local: solo las referencias cruzan la red};
+\externo{0}
+\node[sum] (sb) at (110,-4) {};
+\node[bl,fill=green!10] (rst) at (126,-4) {RST\\$T_s=20$ ms};
+\node[bl] (motb) at (150,-4) {TB6612\\+ N20};
+\node[bl] (encb) at (150,-18) {Encoder\\140 cuentas};
+\draw[s] (rep0) |- (70,-4) node[above,pos=0.9]{$r_L,r_R$};
+\draw[w,green!50!black] (70,-4) -- node[above,black]{UDP} (sb);
+\draw[s] (sb) -- (rst);
+\draw[s] (rst) -- node[above]{PWM} (motb);
+\draw[s] (motb) -- (encb);
+\draw[s] (encb) -- (110,-18) -- node[left,pos=0.8]{$-$} (sb);
+\draw[w,gray] (encb.west) ++(0,-2) -- ++(-10,0) |- (70,-22) node[above right,gray!60!black]{telemetría (solo registro)};
+\draw[s,gray] (motb.north) -- node[right,gray!60!black]{movimiento} (cam0.south);
+\end{scope}
+\end{tikzpicture}
+\end{document}

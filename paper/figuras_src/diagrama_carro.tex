@@ -1,0 +1,64 @@
+% Esquema eléctrico del carro (nivel de pines). Solo hardware; la comunicación está en la Fig. de arquitectura.
+\documentclass[tikz,border=3pt]{standalone}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{mathptmx}
+\usetikzlibrary{arrows.meta,calc}
+\begin{document}
+\begin{tikzpicture}[x=1mm,y=1mm,font=\scriptsize,
+  chip/.style={draw,thick,fill=gray!8},
+  mod/.style={draw,thick,rounded corners=1pt,fill=white,align=center,inner sep=2pt},
+  pw/.style={very thick,red!75!black},
+  sg/.style={thick,blue!65!black},
+  en/.style={thick,orange!80!black},
+  net/.style={font=\scriptsize\itshape,red!75!black}]
+  % ----- PCB
+  \draw[green!40!black,thick,fill=green!4,rounded corners=3pt] (20,-42) rectangle (152,34);
+  \node[green!40!black,anchor=south west,font=\scriptsize\bfseries] at (21,-41.5) {PCB Carro\_Control};
+  % ----- batería
+  \node[mod,fill=red!6,minimum width=16mm,minimum height=10mm] (bat) at (4,-4) {LiPo 2S\\7,4 V};
+  % ----- reguladores
+  \node[mod,minimum width=15mm] (r1) at (40,18) {MP1584EN\\$\to$5 V};
+  \node[mod,minimum width=15mm] (r2) at (40,-4) {MP1584EN\\$\to$5 V};
+  \draw[pw] (bat.east) -- (26,-4) |- (r1.west);
+  \draw[pw] (26,-4) -- (r2.west);
+  \fill[red!75!black] (26,-4) circle (0.8);
+  \draw[pw] (bat.south) -- ++(0,-6) node[net,below]{$V_\mathrm{bat}$};
+  % ----- ESP32 (chip con pines)
+  \draw[chip] (66,31) rectangle (86,-38);
+  \node[font=\footnotesize\bfseries,align=center] at (76,34.5) {ESP32-WROOM-32};
+  \foreach \y/\p in {25/13,20/32,15/33,10/14,5/27,0/26,-5/25,-15/5,-20/18,-25/23,-30/22}
+    \node[anchor=east] at (86,\y) {GPIO\p};
+  \node[anchor=west] at (66,-4) {VIN};
+  \draw[pw] (r2.east) -- node[above]{5 V} (66,-4);
+  % ----- TB6612 (chip con pines)
+  \draw[chip] (112,31) rectangle (130,-9);
+  \node[font=\footnotesize\bfseries,anchor=east] at (122,34.5) {TB6612FNG};
+  \foreach \y/\p in {25/PWMA,20/AIN1,15/AIN2,10/PWMB,5/BIN1,0/BIN2,-5/STBY}
+    { \node[anchor=west] at (112,\y) {\p}; \draw[sg] (86,\y) -- (112,\y); }
+  \foreach \y/\p in {22/AO1,17/AO2,5/BO1,0/BO2} \node[anchor=east] at (130,\y) {\p};
+  \node[anchor=north] at (125,31) {VM};
+  \draw[pw] (125,31) -- (125,38) node[net,above]{$V_\mathrm{bat}$};
+  % ----- conectores de encoder
+  \draw[thick,fill=white] (145,-12.5) rectangle (151,-22.5); \node[anchor=south] at (148,-12.5) {J10};
+  \draw[thick,fill=white] (145,-22.5) rectangle (151,-32.5); \node[anchor=north] at (148,-32.5) {J9};
+  \foreach \y in {-15,-20,-25,-30} \draw[en] (86,\y) -- (145,\y);
+  % ----- motores
+  \node[mod,minimum width=24mm,minimum height=10mm] (mA) at (172,19.5) {Motor A (izq.)\\N20 10:1 + encoder};
+  \node[mod,minimum width=24mm,minimum height=10mm] (mB) at (172,2.5) {Motor B (der.)\\N20 10:1 + encoder};
+  \draw[pw] (130,22) -- (160,22); \draw[pw] (130,17) -- (160,17);
+  \draw[pw] (130,5) -- (160,5);  \draw[pw] (130,0) -- (160,0);
+  \draw[en] (168,-2.5) -- (168,-15) -- (151,-15);  \draw[en] (172,-2.5) -- (172,-20) -- (151,-20);
+  \draw[en] (184,19.5) -- (190,19.5) -- (190,-25) -- (151,-25);
+  \draw[en] (184,16) -- (187,16) -- (187,-30) -- (151,-30);
+  % ----- cámara (en el mástil, fuera de la PCB)
+  \node[mod,fill=blue!5,minimum width=26mm] (cam) at (40,46) {Cámara Freenove ESP32-S3\\OV2640 (en el mástil)};
+  \draw[pw] (r1.north) -- node[right,pos=0.25]{5 V} (cam.south);
+  % ----- leyenda
+  \node[anchor=west,align=left] at (20,-49) {%
+    \textcolor{red!75!black}{\rule[1.5pt]{6mm}{1.2pt}}~potencia\quad
+    \textcolor{blue!65!black}{\rule[1.5pt]{6mm}{0.8pt}}~control del driver\quad
+    \textcolor{orange!80!black}{\rule[1.5pt]{6mm}{0.8pt}}~canales A/B de los encoders\quad
+    $V_\mathrm{bat}$: misma red\quad Se omiten tierras y alimentación lógica.};
+\end{tikzpicture}
+\end{document}

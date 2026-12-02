@@ -1,0 +1,21 @@
+# Compilados y salidas de CMake
+pc/RobotVision/out/
+pc/RobotVision/build/
+cmake-build-*/
+*.exe
+*.dll
+*.obj
+*.pdb
+*.ilk
+# IDE
+.idea/
+.vs/
+.vscode/
+# LaTeX
+*.aux
+*.log
+*.out
+*.synctex.gz
+# Python
+__pycache__/
+*.pyc

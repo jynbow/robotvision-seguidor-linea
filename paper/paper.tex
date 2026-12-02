@@ -1,0 +1,984 @@
+% =====================================================================
+% Paper: móvil seguidor de línea con cámara (versión 1)
+% Plantilla IEEE de conferencia (IEEEtran). Se escribe en español y al
+% final se traduce al inglés. La extensión se ajusta cuando se elija
+% el evento o la revista.
+% Cambios frente a la v0: ver CAMBIOS_V1.md
+% =====================================================================
+\documentclass[conference]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-nodecimaldot]{babel}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{cite}
+\usepackage{url}
+\addto\captionsspanish{\renewcommand{\tablename}{Tabla}}
+
+% Marca para lo que falta: aparece en rojo en el PDF.
+\newcommand{\pend}[1]{\textcolor{red}{[Pendiente: #1]}}
+
+\renewcommand\IEEEkeywordsname{Palabras clave}
+\begin{document}
+
+\title{Diseño y validación experimental de un robot seguidor de línea de bajo costo con visión
+artificial y control distribuido\\
+\large\pend{confirmar el título con el director}}
+
+\author{
+\IEEEauthorblockN{John Alejandro Martínez González}
+\IEEEauthorblockA{Programa de Ingeniería Electrónica\\
+Escuela Colombiana de Ingeniería Julio Garavito\\
+Bogotá, Colombia\\
+john.mgonzalez@mail.escuelaing.edu.co}
+\and
+\IEEEauthorblockN{Nicolás Cárdenas Bernal}
+\IEEEauthorblockA{Programa de Ingeniería Electrónica\\
+Escuela Colombiana de Ingeniería Julio Garavito\\
+Bogotá, Colombia\\
+nicolas.cardenas-b@mail.escuelaing.edu.co}
+\and
+\IEEEauthorblockN{Enrique Estupiñán Escalante}
+\IEEEauthorblockA{Programa de Ingeniería Electrónica\\
+Escuela Colombiana de Ingeniería Julio Garavito\\
+Bogotá, Colombia\\
+enrique.estupinan@escuelaing.edu.co}
+}
+
+\maketitle
+
+\begin{abstract}
+Se presenta un robot móvil seguidor de línea de bajo costo, cerca de 110~USD sin contar el PC, en el
+que el procesamiento visual y el control están distribuidos. Una cámara ESP32-S3 envía el video por
+Wi-Fi a un PC, donde un programa en C++ con OpenCV corrige la perspectiva, extrae el eje central de la
+cinta y calcula el desplazamiento lateral y el ángulo de un punto de anticipación; un PID convierte
+esas medidas en referencias de velocidad para las dos ruedas. Se compararon dos arquitecturas del lazo
+de velocidad: un PI que se ejecuta en el PC y recibe la velocidad por la red, y un RST que se ejecuta
+en el microcontrolador de los motores. Se muestra que la parte de realimentación del RST equivale a un
+PI incremental con una ganancia proporcional nueve veces menor. En tres corridas en la pista, con el
+mismo PID de seguimiento, la arquitectura local mantuvo el PWM en sus límites entre el 5 y el 9~\% del
+tiempo, contra el 47~\% de la remota, y su error de velocidad fue de 41 a 56~RPM, contra 78~RPM. Un
+análisis de sensibilidad con el modelo nominal muestra que el PI diseñado se vuelve inestable si la
+ganancia real de los motores es de 2,7 a 3,9 veces la del modelo, mientras que el RST no lo hace en
+todo el rango físicamente posible; como los modelos de banco y de pista difieren entre 6 y 12 veces,
+se plantea como hipótesis que la oscilación del PI se debe a la interacción entre esa discrepancia de
+modelos, el retardo de comunicación y la cuantización de la velocidad, cuya confirmación requiere
+experimentos controlados. Se cuantifican también el
+desempeño de variantes del umbral sobre videos de la cámara y las pérdidas de línea, y se proponen
+los experimentos que permitirían separar el efecto de la arquitectura del de la sintonización.
+\end{abstract}
+
+\begin{IEEEkeywords}
+robot seguidor de línea, visión artificial, control en red, control RST, identificación de sistemas,
+plataforma de bajo costo
+\end{IEEEkeywords}
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figuras/carro_foto.jpg}
+\caption{Robot construido: tarjeta de circuito impreso con el ESP32 de los motores, el driver TB6612FNG
+y dos reguladores MP1584EN sobre el chasis impreso en 3D; batería LiPo 2S encima, y la cámara ESP32-S3
+en el soporte delantero (derecha).}
+\label{fig:foto}
+\end{figure}
+
+
+% ---------------------------------------------------------------------
+\section*{Nomenclatura}
+\begin{IEEEdescription}[\IEEEusemathlabelsep\IEEEsetlabelwidth{$K_{p,l},K_{i,l},K_{d,l}$}]
+\item[\textit{Motores y lazo de velocidad}]\mbox{}
+\item[PWM] Ciclo útil aplicado al motor, de 0 a 255 (8 bits).
+\item[CPR] Cuentas del encoder por vuelta de rueda (140).
+\item[$T_s$] Periodo del lazo de velocidad (20~ms).
+\item[$K,\,\tau$] Ganancia [RPM/PWM] y constante de tiempo [s] del motor.
+\item[$a,\,b$] Polo y ganancia del modelo discreto del motor.
+\item[$g$] Factor entre la ganancia real y la del modelo.
+\item[$r,\,y$] Referencia y velocidad medida de una rueda [RPM].
+\item[$u$] PWM que entrega el controlador de velocidad.
+\item[$K_{p,v},K_{i,v}$] Ganancias del PI de velocidad.
+\item[$R,S,T,S_f$] Polinomios del controlador RST.
+\item[$P$] Polinomio característico deseado del RST.
+\item[$q^{-1}$] Operador de retardo de una muestra.
+\item[\textit{Robot y cámara}]\mbox{}
+\item[$r_w,\,D$] Radio de rueda (1,2~cm) y separación entre ruedas (12~cm).
+\item[$\omega_R,\omega_L$] Velocidades angulares de las ruedas.
+\item[$v,\,\omega$] Velocidades lineal y angular del robot.
+\item[$O$] Punto de control: centro del eje de las ruedas.
+\item[$e_y,e_\theta$] Errores lateral y de orientación en el marco del robot.
+\item[$L$] Distancia de $O$ al punto de anticipación.
+\item[$d$] Corrección configurada en el programa (2~cm).
+\item[$e_n$] Desplazamiento lateral normalizado del punto de anticipación (1 = 4~cm).
+\item[$\varphi$] Ángulo de la línea respecto al eje del robot.
+\item[\textit{Lazo de seguimiento}]\mbox{}
+\item[$y_n$] Medida corregida que realimenta el PID.
+\item[$K_{p,l},K_{i,l},K_{d,l}$] Ganancias del PID de seguimiento.
+\item[$K_h$] Ganancia de la realimentación de $\varphi$ [RPM/°].
+\item[$\Delta$] Corrección que se suma a la rueda izquierda y se resta a la derecha [RPM].
+\end{IEEEdescription}
+
+% ---------------------------------------------------------------------
+\section{Introducción}
+\label{sec:intro}
+Los robots móviles reúnen en un solo sistema mecánica, electrónica, control automático,
+procesamiento de señales y programación de sistemas embebidos, y por eso se usan tanto en docencia
+como en investigación \cite{mondada09,paull17}. Las plataformas con cámara, como Duckietown
+\cite{paull17} o AutoDRIVE \cite{samak23}, procesan la imagen a bordo con un computador embebido; las
+de menor costo suelen usar sensores infrarrojos \cite{shahi26}, que no permiten trabajar visión
+artificial. Una alternativa es llevar el procesamiento a un PC por Wi-Fi, lo que abarata el robot
+pero introduce la red en el sistema de control. La teoría de sistemas de control en red establece que
+el retardo, su variación y la pérdida de paquetes degradan el desempeño de un lazo que pasa por la red
+\cite{hespanha07,branz20}; en un robot de bajo costo interesa además cuantificar cómo interactúan esos
+efectos con la incertidumbre del modelo de los motores y con la baja resolución de los encoders
+\cite{vazquez20}.
+
+Este trabajo presenta un robot seguidor de línea en el que una cámara ESP32-S3 envía el video a un PC,
+que procesa la imagen y calcula el control de seguimiento, mientras un segundo microcontrolador
+regula la velocidad de las ruedas. El objetivo general es desarrollar y evaluar experimentalmente
+esta plataforma de bajo costo con visión por cámara y control en dos lazos. Para ello se propuso:
+(i)~construir la plataforma con componentes comerciales y costo documentado; (ii)~modelar los motores
+y la cinemática del robot a partir de datos experimentales; (iii)~implementar el procesamiento de
+imagen que mide la posición de la línea; (iv)~implementar dos arquitecturas del lazo de velocidad,
+una remota en el PC y una local en el microcontrolador, y un lazo de seguimiento PID; (v)~comparar las
+dos arquitecturas en simulación y en pista; y (vi)~elaborar una ruta de replicación por etapas.
+
+Las contribuciones son: (i)~una plataforma de unos 110~USD con procesamiento visual en el PC y la
+descripción completa de su procesamiento de imagen, con una evaluación cuantitativa de variantes del
+umbral; (ii)~la equivalencia entre el RST del firmware y un PI incremental, que permite comparar las
+dos arquitecturas en términos de sus ganancias; (iii)~un análisis de robustez frente a la
+incertidumbre de la ganancia de los motores que explica, mejor que el retardo medido, el
+comportamiento del lazo remoto; y (iv)~los resultados de pista con indicadores de velocidad,
+seguimiento y pérdidas de línea, junto con sus limitaciones y los experimentos que faltan.
+
+La Sección~\ref{sec:marco} revisa trabajos relacionados; las Secciones~\ref{sec:plataforma} a
+\ref{sec:implementacion} describen la plataforma, el procesamiento de imagen, los modelos, los
+controladores y su implementación; las Secciones~\ref{sec:resultados} y \ref{sec:analisis}
+presentan y analizan los resultados, y al final se dan la guía de replicación y las conclusiones.
+
+\section{Trabajos relacionados}
+\label{sec:marco}
+\textit{Plataformas.} El e-puck es un robot diferencial de 7~cm con hardware abierto pensado para la
+enseñanza de ingeniería \cite{mondada09}. Duckietown usa vehículos de componentes comerciales que
+perciben solo con una cámara y procesan a bordo en una Raspberry Pi \cite{paull17}. Paull et al.\
+comparan el Duckiebot con quince plataformas educativas comerciales o publicadas de hasta 300~USD, con
+precios del modelo base entre 20 y 270~USD; el Duckiebot cuesta unos 150~USD y su configuración
+mínima lleva una batería de 38,4~Wh para alimentar el computador a bordo \cite{paull17}. AutoDRIVE
+integra vehículos a escala, simulador y gemelo digital para investigación y docencia; su vehículo
+Nigel, a escala 1:14, procesa en una Jetson Nano y se alimenta con una batería LiPo de 11,1~V y
+5200~mAh, unos 58~Wh \cite{samak23}. En estos dos ejemplos, el computador a bordo va acompañado de baterías de 38 a 58~Wh; el robot de
+este trabajo, que procesa la imagen en el PC, lleva una LiPo 2S de 7,4 a 13~Wh. Se compara solo la
+capacidad instalada, no el consumo ni la autonomía, y la cifra no incluye la energía del PC; tampoco
+los costos son equivalentes, pues el del Duckiebot incluye el computador a bordo. La Tabla~\ref{tab:costo_plataformas} resume parte de esa comparación: entre las
+plataformas de hasta 300~USD, solo el Duckiebot y Pheeno cierran el lazo con la cámara en su modelo
+base. Entre las propuestas con
+ESP32, Varela-Aldás y Palacios-Navarro controlan un robot educativo basado en ESP32 desde ROS
+\cite{varela24}, y Capaldi usa ESP32 con ESP-NOW para conectar una cámara OpenMV, un controlador y un
+computador \cite{capaldi24}. En el extremo de menor costo, LineMaster Pro es un seguidor infrarrojo
+con PID de 28,5~USD \cite{shahi26}. La Tabla~\ref{tab:plataformas} resume las diferencias que
+importan aquí: dónde se procesa la imagen, cuánto cuesta el robot y cuánta energía lleva a bordo.
+
+\begin{table}[t]
+\centering
+\caption{Plataformas relacionadas}
+\label{tab:plataformas}
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{lllll}
+\toprule
+Plataforma & Sensor & Proceso & Costo & Batería\\
+\midrule
+e-puck \cite{mondada09} & cámara, IR & a bordo & n.~r. & n.~r.\\
+Duckiebot \cite{paull17} & cámara & a bordo (R.~Pi) & 150~USD & 38,4~Wh\\
+AutoDRIVE \cite{samak23} & cámara & a bordo (Jetson) & n.~r. & 58~Wh\\
+Farkh \cite{farkh23} & cámara & a bordo (R.~Pi) & n.~r. & n.~r.\\
+LineMaster \cite{shahi26} & IR & a bordo (Arduino) & 28,5~USD & n.~r.\\
+Este trabajo & cámara & PC por Wi-Fi & 110~USD & 7,4--13~Wh$^\ast$\\
+\bottomrule
+\multicolumn{5}{l}{n.~r.: no reportado. $^\ast$Sin contar la energía del PC.}
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Costo y funciones de plataformas educativas (adaptada de \cite{paull17})}
+\label{tab:costo_plataformas}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccc}
+\toprule
+Plataforma & Costo [USD] & Seguimiento de línea & Servo visual\\
+\midrule
+AERobot & 20 & sí & no\\
+Kilobot & 50 & no & no\\
+3pi & 100 & sí & no\\
+Thymio II & 130 & sí & no\\
+Duckiebot & 150 & sí & sí\\
+Scribbler-3 & 180 & sí & opcional\\
+ActivityBot & 200 & opcional & no\\
+Pheeno & 270 & sí & sí\\
+\midrule
+Este trabajo & 110$^\ast$ & sí & sí\\
+\bottomrule
+\multicolumn{4}{p{0.92\columnwidth}}{\scriptsize Precios del modelo base en 2017, según \cite{paull17};
+``opcional'': disponible con costo adicional. $^\ast$Precios de 2026 en Colombia, sin el PC que procesa
+la imagen; no son directamente comparables.}
+\end{tabular}
+\end{table}
+
+\textit{Seguimiento de línea por visión.} Farkh et al.\ siguen una línea con una cámara y una
+Raspberry Pi, con un PID para la dirección y la velocidad, en una versión con visión clásica en
+OpenCV \cite{farkh23} y otra con una red convolucional \cite{farkh21}. Aquí se usa visión clásica
+\cite{opencv}, pero se extrae el eje central de la cinta para medir posición y ángulo en curvas
+cerradas.
+
+\textit{Control a través de Wi-Fi.} Cuando sensores, controlador y actuadores se comunican por una
+red, el lazo queda sujeto a retardos variables y pérdidas \cite{hespanha07}. Branz et al.\ muestran
+que con un codiseño del control y de los parámetros de Wi-Fi es posible cerrar lazos rápidos por la
+red \cite{branz20}, y Nguyen y Chosa miden la latencia de cada etapa en un robot supervisado con una
+cámara en red y encuentran que la captura y transmisión de la imagen dominan el retardo
+\cite{nguyen26}.
+
+\textit{Medición de velocidad con encoders de baja resolución.} Contar pulsos en una ventana fija
+(método M) produce un error de cuantización que crece a baja velocidad; medir el tiempo entre
+flancos o combinar ambos (métodos T y M/T) lo reduce \cite{anuchin19,pop22}, y el retardo del
+estimador reduce el margen de fase del lazo de velocidad \cite{vazquez20}.
+
+\textit{Control digital.} El PI discreto es la ley más usada para regular velocidad \cite{astrom06}.
+El RST es una estructura polinomial de dos grados de libertad: $R$ y $S$ fijan la realimentación y
+$T$ el seguimiento de la referencia; sus coeficientes se obtienen por asignación de polos resolviendo
+una ecuación diofántica \cite{landau06,astrom97}. La cinemática del robot diferencial y el error de
+seguimiento en el marco del robot siguen a \cite{siegwart11,kanayama90}.
+
+\section{Plataforma}
+\label{sec:plataforma}
+\subsection{Hardware}
+El robot (Fig.~\ref{fig:movil}) es de tracción diferencial. La cámara es una tarjeta ESP32-S3 con
+sensor OV2640 que transmite la imagen por Wi-Fi; un segundo ESP32 (ESP32-WROOM-32) lee los encoders,
+ejecuta el lazo de velocidad local y genera el PWM. El driver TB6612FNG alimenta dos motorreductores
+N20 de 6~V, relación 10:1 (3000~RPM sin carga) y encoder de cuadratura en el eje del motor, que da
+140 cuentas por vuelta de rueda. Las ruedas son cilindros de 23~mm de diámetro y 40~mm de ancho
+con un recubrimiento de goma de unos 0,5~mm, que lleva el radio a 1,2~cm; ese es el valor que usan el
+firmware y la cinemática. El radio efectivo bajo carga, que puede ser algo menor por la compresión de
+la goma, no se midió.
+La energía viene de una batería LiPo de dos celdas (7,4~V nominales, 8,4~V con carga completa); en
+las pruebas se usaron baterías de 1000 y 1800~mAh. Los motores son de 6~V y el driver recibe directamente la tensión de la batería, de modo que la
+tensión media aplicada es $V_\mathrm{bat}\,u/255$: para no superar 6~V, el PWM debería limitarse a
+$255\cdot6/V_\mathrm{bat}$, es decir, 182 con la batería llena y 206 a 7,4~V. El firmware no aplica ese
+límite ni compensa la tensión de la batería, y en las corridas el PWM llegó a 255; la ganancia de los
+motores cambia, además, con la carga de la batería. Dos reguladores
+MP1584EN bajan la tensión de la batería a 5~V, uno para la cámara y otro para el ESP32 de los
+motores; los componentes van sobre una tarjeta de circuito impreso con regletas (Fig.~\ref{fig:foto}).
+La Fig.~\ref{fig:diagrama} muestra las conexiones eléctricas: alimentación y pines del ESP32 hacia
+el driver y los encoders. El chasis se imprimió en 3D con 70~g de filamento. El procesamiento de imagen corre en un PC
+portátil con Windows, procesador Intel Core i5-10210U y 16~GB de RAM, que no se incluye en el costo; esta
+diferencia debe tenerse en cuenta al comparar con plataformas que procesan a bordo.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figuras/movil_pista.jpg}
+\caption{Robot siguiendo la pista de pruebas (cuadro de un video de una corrida).}
+\label{fig:movil}
+\end{figure}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{figuras/diagrama_carro.pdf}
+\caption{Esquema eléctrico del robot a nivel de pines, según el firmware y la tarjeta impresa. El
+driver recibe directamente la tensión de la batería ($V_\mathrm{bat}$); la cámara va en el mástil y se
+alimenta desde el regulador 1. La comunicación entre las tarjetas y el PC se muestra en la
+Fig.~\ref{fig:arquitectura}.}
+\label{fig:diagrama}
+\end{figure*}
+
+\subsection{Costo}
+La Tabla~\ref{tab:costo} lista los componentes con su precio en tiendas colombianas en noviembre de
+2026, con IVA, convertido con la tasa de unos 3150~COP/USD del momento en que se compraron. El
+filamento se calculó con un rollo de 70\,000~COP/kg. El total es de 347\,599~COP, cerca de 110~USD.
+
+\begin{table}[t]
+\centering
+\caption{Costo de los componentes del robot}
+\label{tab:costo}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcrr}
+\toprule
+Componente & Cant. & COP & USD\\
+\midrule
+ESP32-S3 con cámara OV2640 (N16R8) & 1 & 59\,000 & 18,73\\
+ESP32-WROOM-32 (USB tipo C) & 1 & 27\,437 & 8,71\\
+Motorreductor N20 10:1, 6~V, con encoder & 2 & 43\,295 & 13,74\\
+Driver TB6612FNG & 1 & 7\,081 & 2,25\\
+Par de ruedas 23$\times$40~mm & 1 & 49\,980 & 15,87\\
+Batería LiPo 2S 7,4~V, 1000~mAh & 1 & 82\,110 & 26,07\\
+Regulador reductor MP1584EN & 2 & 6\,546 & 2,08\\
+Chasis impreso en 3D (70~g de filamento) & 1 & 4\,900 & 1,56\\
+Tarjeta de circuito impreso & 1 & 47\,250 & 15,00\\
+Regletas de conexión & -- & 10\,000 & 3,17\\
+Cables y conectores & -- & 10\,000 & 3,17\\
+\midrule
+Total & & 347\,599 & 110,35\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Comunicación y software}
+La cámara, el ESP32 de los motores y el PC comparten la misma red Wi-Fi: el video va de la cámara al
+PC, las referencias de velocidad van del PC al ESP32 por UDP y la telemetría vuelve por UDP. El
+programa del PC, RobotVision, está escrito en C++ con OpenCV y tiene una página web para ajustar
+parámetros y registrar las corridas. El firmware, el programa del PC, el esquema eléctrico, los
+registros de las corridas y los scripts que generan las figuras y tablas de este artículo están en
+\url{https://github.com/jynbow/robotvision-seguidor-linea}, bajo licencia MIT.
+
+\section{Procesamiento de imagen}
+\label{sec:vision}
+La cámara entrega imágenes QVGA (320$\times$240 píxeles) comprimidas en JPEG; el PC las decodifica y
+las procesa una a una con OpenCV \cite{opencv}. La Fig.~\ref{fig:vision} muestra cada etapa sobre un
+cuadro grabado con la cámara del robot, reproducida fuera de línea con los parámetros del programa.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figuras/vision_pipeline.pdf}
+\caption{Etapas del procesamiento sobre un cuadro de la cámara del robot. (a) Imagen en gris con el
+límite superior de la ROI (naranja) y el trapecio de la homografía (rojo). (b) Histograma de la ROI
+con el umbral fijo y la propuesta de Otsu. (c) Máscara del umbral inverso. (d) Imagen corregida por
+perspectiva. (e) Máscara corregida. (f) Contornos candidatos (azul) y contorno elegido (rojo).
+(g) Eje central de la cinta (verde), punto de anticipación (amarillo) y su distancia horizontal al
+centro de la imagen, que da $e_n$.}
+\label{fig:vision}
+\end{figure*}
+
+\subsection{Etapas}
+\label{sec:vision_etapas}
+\textit{1) Región de interés y gris.} Se descarta el 30~\% superior de la imagen, donde aparecen el
+fondo y los bordes de la pista, y el resto se convierte a escala de grises, ya que la cinta y el piso
+se distinguen por su luminancia.
+
+\textit{2) Umbral.} Cada píxel de la ROI con nivel de gris menor o igual a $T=75$ pasa a blanco y el
+resto a negro (umbral inverso, Fig.~\ref{fig:vision}c). $T$ se ajustó para la exposición de la cámara
+en las corridas. En el cuadro de la figura, grabado con otra exposición, el umbral fijo conserva solo
+la parte más oscura de la cinta; la Sección~\ref{sec:vision_estudio} cuantifica este efecto.
+
+\textit{3) Corrección de perspectiva.} Una homografía lleva el trapecio de vértices $(74,130)$,
+$(220,130)$, $(319,239)$ y $(0,239)$ a la imagen completa \cite{siegwart11}
+(Fig.~\ref{fig:vision}d--e). La calibración se hizo con una regla sobre el piso: la fila inferior de
+la imagen corregida cubre 8~cm de ancho a 18,5~cm del eje de las ruedas. Esta calibración fija la
+escala horizontal en esa fila; la escala longitudinal y el error angular en el resto de la imagen no se
+verificaron con una cuadrícula, por lo que las distancias lejos de la fila inferior son aproximadas.
+
+\textit{4) Selección del contorno.} Se descartan los contornos externos de área menor que 500
+píxeles o grosor menor que 10 píxeles; el grosor es el diámetro del mayor círculo inscrito, obtenido
+con la transformada de distancia. Entre los restantes se elige el de mayor puntaje
+\begin{equation}
+S=0{,}50\,\frac{A}{A_{\max}}+0{,}35\,e^{-\delta/80}+0{,}15\,\frac{y_{\max}}{239},
+\label{eq:puntaje}
+\end{equation}
+donde $A$ es el área del contorno, $A_{\max}$ la del mayor candidato, $\delta$ la distancia en
+píxeles entre su centroide y el del contorno elegido en el cuadro anterior, y $y_{\max}$ su fila más
+baja. El término de área favorece la cinta frente a manchas, el de continuidad temporal evita que una
+región grande lejos de la línea anterior la reemplace, y el de proximidad favorece la región que
+empieza cerca del robot. Los pesos, la escala de 80 píxeles y el reinicio de la memoria temporal tras
+8 cuadros sin contorno válido se ajustaron de forma empírica en la pista; no se estudió su
+sensibilidad. Si la máscara cubre más del 95~\% de la imagen, el cuadro se declara sin línea.
+
+\textit{5) Eje central.} El contorno elegido se rellena y se recorre su eje central: con la
+transformada de distancia se parte del punto más centrado de la zona inferior y se busca el camino de
+menor costo hasta el extremo más lejano, con un costo que crece cerca de los bordes
+(Fig.~\ref{fig:vision}g). A diferencia del centroide de la región o del ajuste de una recta, este
+camino sigue la cinta en curvas cerradas. Luego se suaviza con un promedio móvil de 13 puntos; si
+mide menos de 28 píxeles, el cuadro se declara sin línea.
+
+\textit{6) Medida.} El punto de anticipación es el punto del eje central a 80 píxeles de recorrido
+desde su inicio; en curvas cercanas esa distancia se reduce hasta el 45~\% para que el punto siga
+sobre la cinta. El desplazamiento normalizado es
+\begin{equation}
+e_n=\frac{x_{\mathrm{obj}}-159{,}5}{160},
+\label{eq:en_pix}
+\end{equation}
+donde $x_{\mathrm{obj}}$ es la columna del punto. La imagen corregida tiene 320 columnas, numeradas
+de 0 a 319, así que su centro geométrico cae entre las columnas 159 y 160, en $(0+319)/2=159{,}5$; por
+eso un punto sobre el eje del robot da $e_n=0$ y no hay sesgo de medio píxel. El divisor, 160, es
+media anchura de la imagen, de modo que $e_n$ va de $-0{,}997$ en la columna 0 a $+0{,}997$ en la 319:
+$|e_n|\approx1$ significa que el punto está en el borde del campo visible. Como la imagen corregida
+cubre 8~cm de ancho, su media anchura son 4~cm y $e_n=1$ equivale a 4~cm, es decir, $2{,}5$~píxeles
+por milímetro (Fig.~\ref{fig:vision}g: $e_n=-0{,}50$, unos 2~cm a la izquierda). Esta normalización
+hace que las ganancias del PID de seguimiento no dependan de la resolución de la imagen. El ángulo $\varphi$ es el de la tangente del eje central
+entre 12 píxeles antes y 12 después del punto, respecto a la vertical de la imagen.
+
+\subsection{Estudio preliminar y evaluación de variantes}
+\label{sec:vision_estudio}
+Antes de fijar el procesamiento se grabaron dos videos con la cámara del robot, uno con buena
+iluminación (458 cuadros) y otro oscuro (478 cuadros, con tramos sin cinta a la vista), y sobre ellos
+se probaron el espacio de color, la corrección gamma, filtros de suavizado, el borde del trapecio y
+umbrales globales (Fig.~\ref{fig:vision_estudio}). La corrección gamma es una función creciente del
+nivel de gris, de modo que umbralizar después de ella equivale a usar otro umbral sobre la imagen sin
+corregir; por eso se dejó $\gamma=1$. El canal V de HSV coincide con el gris para una imagen
+acromática y da los mismos resultados. A esta resolución, la mediana de $3\times3$ prácticamente no cambió los
+resultados de la Tabla~\ref{tab:vision_eval} frente al umbral fijo sin filtro.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figuras/vision_estudio.pdf}
+\caption{Variantes del estudio preliminar en el mismo instante del video con buena iluminación:
+(a) representación HSV, (b)--(c) corrección gamma, (d)--(e) filtros de suavizado. (f) Umbral fijo
+en un cuadro de otro video: el fondo y parte del piso quedan marcados como cinta.}
+\label{fig:vision_estudio}
+\end{figure}
+
+Para cuantificar el efecto del umbral se evaluaron, con el resto del procesamiento idéntico, el
+umbral fijo con $T=75$ y $T=110$, el de Otsu y un umbral adaptativo gaussiano (ventana de 51 píxeles,
+constante 15), sobre uno de cada cinco cuadros de los dos videos. La referencia es el centro de la
+cinta en la fila 200 de la imagen corregida, tomado del valle del perfil de gris y revisado cuadro a
+cuadro en hojas de contacto; en el video oscuro se marcaron a mano los 26 cuadros sin cinta y se
+excluyeron 7 ambiguos. Una detección es correcta si el contorno elegido cruza esa fila a menos de
+40 píxeles (1~cm) del centro de referencia. Como la referencia usa un nivel intermedio entre la cinta
+y el piso, favorece a los métodos basados en el histograma, y las diferencias de error de posición
+menores de 0,2~cm no son significativas. La Tabla~\ref{tab:vision_eval} resume el resultado.
+
+\begin{table}[t]
+\centering
+\caption{Evaluación de variantes del umbral sobre los videos de la cámara}
+\label{tab:vision_eval}
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{lcccc}
+\toprule
+ & Fijo 75 & Fijo 110 & Otsu & Adaptativo\\
+\midrule
+\multicolumn{5}{l}{\textit{Buena iluminación (92 cuadros, todos con cinta)}}\\
+Detecciones correctas [\%] & 64 & 99 & 100 & 100\\
+Error de posición [cm] & 0,15 & 0,10 & 0,01 & 0,86\\
+\midrule
+\multicolumn{5}{l}{\textit{Oscuro (63 cuadros con cinta, 26 sin cinta)}}\\
+Detecciones correctas [\%] & 87 & 43 & 95 & 56\\
+Falsas en cuadros sin cinta & 17 & 9 & 26 & 0\\
+Error de posición [cm] & 0,16 & 0,36 & 0,12 & 0,93\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Tres resultados guían el diseño. Primero, un umbral fijo solo sirve para la iluminación en que se
+ajustó: $T=75$ pierde un tercio de los cuadros con buena luz y $T=110$ más de la mitad en el video
+oscuro. Segundo, el umbral de Otsu se adapta a la iluminación y detecta casi siempre la cinta cuando
+está, pero, como todo umbral global, divide la imagen en dos clases aun cuando no hay cinta, y marcó
+una línea falsa en los 26 cuadros vacíos; el umbral fijo lo hizo en 17. Tercero, el umbral adaptativo
+evita las falsas detecciones, pero en una cinta ancha conserva sobre todo sus bordes y desplaza el
+centro casi 1~cm. Ninguna variante resuelve a la vez el cambio de iluminación y los cuadros vacíos;
+la mejora que se desprende es combinar un umbral de Otsu con un criterio de validez (contraste
+mínimo entre las clases o ancho esperado de la cinta). En el equipo de evaluación, el procesamiento completo tomó de 1 a 2~ms por
+cuadro con cualquier variante, poco frente a los 40~ms entre imágenes.
+
+\section{Modelos}
+\label{sec:identificacion}
+\subsection{Motores}
+Cada motor se representa con un modelo de primer orden,
+\begin{equation}
+G(s)=\frac{K}{\tau s+1},\qquad G(z)=\frac{b\,z^{-1}}{1-a\,z^{-1}},
+\label{eq:motor}
+\end{equation}
+con $a=e^{-T_s/\tau}$, $b=K(1-a)$ y retenedor de orden cero a $T_s=20$~ms. Se dispone de dos
+identificaciones con resultados muy distintos. La primera se hizo en banco, con escalones de PWM y un
+motor de la versión anterior de 1500~RPM: $K=5{,}06$~RPM/PWM y $\tau=42$~ms para la rueda derecha, y
+$K=4{,}76$~RPM/PWM y $\tau=62$~ms para la izquierda; con la caja de 3000~RPM, de relación mitad, la
+ganancia esperada se duplica. La segunda es el modelo provisional del robot en la pista
+(Tabla~\ref{tab:motores}), con el que se diseñó el PI de velocidad. La ganancia del modelo de banco
+es entre 6 y 12 veces la del modelo del robot, una discrepancia que no se pudo resolver sin volver a
+identificar en lazo abierto y que la Sección~\ref{sec:analisis} usa como medida de la incertidumbre.
+
+\begin{table}[t]
+\centering
+\caption{Modelo provisional de los motores en el robot}
+\label{tab:motores}
+\begin{tabular}{lcccc}
+\toprule
+Rueda & $K$ [RPM/PWM] & $\tau$ [s] & $a$ & $b$\\
+\midrule
+Izquierda & 0,765 & 0,259 & 0,9257 & 0,0569\\
+Derecha   & 0,835 & 0,302 & 0,9359 & 0,0535\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Los datos del robot provienen de corridas en lazo cerrado, en las que el PWM depende de la propia
+velocidad; un ajuste por error de salida sobre esos datos da modelos sin sentido físico (zona muerta
+negativa) y explica poco de la variación. Para validar el modelo provisional se simuló con el PWM
+registrado en una corrida que no intervino en su ajuste (Fig.~\ref{fig:validacion}): reproduce el
+nivel medio de la velocidad, pero con un FIT del 21~\% y un error RMS de 33~RPM, y subestima la
+velocidad con PWM bajo. La telemetría registrada pasa por el filtro de Kalman del ESP32 y se guarda
+cada 62~ms, lo que también limita el ajuste. El modelo provisional es útil para el nivel de operación,
+no para la dinámica; una identificación en lazo abierto con escalones de distinta amplitud o con una
+señal binaria pseudoaleatoria, con el robot en el piso y registrando todas las muestras, queda como
+trabajo pendiente.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figuras/validacion_modelo.pdf}
+\caption{Validación del modelo provisional de la rueda izquierda con una corrida que no intervino en
+su ajuste: velocidad registrada (telemetría filtrada) y salida del modelo simulado con el PWM
+registrado. Se muestran 15~s; el FIT y el RMSE son de la corrida completa.}
+\label{fig:validacion}
+\end{figure}
+
+\subsection{Cinemática y medida de la cámara}
+Con radio de rueda $r_w$ y separación $D$, las velocidades del robot son \cite{siegwart11}
+\begin{equation}
+v=\frac{r_w(\omega_R+\omega_L)}{2},\qquad \omega=\frac{r_w(\omega_R-\omega_L)}{D}.
+\label{eq:ruedas}
+\end{equation}
+El lazo de seguimiento suma una corrección $\Delta$ a la rueda izquierda y la resta a la derecha:
+$\omega_L=\text{base}+\Delta$ y $\omega_R=\text{base}-\Delta$, en RPM. Reemplazando en
+\eqref{eq:ruedas} y pasando a rad/s,
+\begin{equation}
+\Delta=-\frac{D}{2r_w}\,\frac{60}{2\pi}\,\omega=-47{,}7\,\omega ,
+\label{eq:delta}
+\end{equation}
+es decir, $\Delta>0$ hace girar el robot en sentido horario ($\omega<0$), y cada rad/s de giro
+corresponde a 47,7~RPM de corrección en cada rueda.
+
+Si $(x_r,y_r,\theta_r)$ es la pose de referencia sobre la línea y $(x,y,\theta)$ la del punto $O$,
+los errores lateral y de orientación en el marco del robot son \cite{kanayama90}
+\begin{equation}
+e_y=-(x_r-x)\sin\theta+(y_r-y)\cos\theta,\qquad e_\theta=\theta_r-\theta .
+\label{eq:error}
+\end{equation}
+La cámara no mide $e_y$ sino el desplazamiento de un punto de la línea a una distancia $L$ por
+delante de $O$ (Fig.~\ref{fig:geometria}). Para ángulos pequeños y una línea casi recta,
+\begin{equation}
+4~\text{cm}\cdot e_n\approx e_y+L\sin e_\theta ,
+\label{eq:error_cam}
+\end{equation}
+de modo que la medida mezcla posición y orientación, y anticipa las curvas. Con $L$ de al menos
+18,5~cm, un error de orientación de 5° desplaza la medida unos 1,6~cm aunque el robot esté centrado.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.78\columnwidth]{figuras/geometria_camara.pdf}
+\caption{Vista superior del robot: punto de control $O$, cámara, punto de anticipación sobre la línea
+a una distancia $L$. La cámara mide $e$ y $\varphi$; el error lateral en el punto de control es
+$e_y$.}
+\label{fig:geometria}
+\end{figure}
+
+\section{Diseño de los controladores}
+\label{sec:diseno}
+El control tiene dos lazos. El interno regula la velocidad de cada rueda cada $T_s=20$~ms, en una de
+dos arquitecturas: un PI que se ejecuta en el PC con la velocidad recibida por la red, o un RST que
+se ejecuta en el ESP32 de los motores. El externo, en el PC, calcula $\Delta$ con un PID a partir de
+la medida de la cámara.
+
+\subsection{Lazo de velocidad remoto: PI}
+El PI de cada rueda es
+\begin{equation}
+u[k]=K_{p,v}\,e[k]+I[k-1],\qquad I[k]=I[k-1]+K_{i,v}\,T_s\,e[k],
+\label{eq:pi}
+\end{equation}
+con $e=r-y$ en RPM y $u$ saturado entre 0 y 255; la integral se actualiza después de calcular $u$, y
+no se actualiza cuando $u$ está saturado y el error empujaría más allá del límite (integración
+condicional). Con este orden, $C(z)=\bigl(K_{p,v}+(K_{i,v}T_s-K_{p,v})z^{-1}\bigr)/(1-z^{-1})$, cuyo
+cero está en $1-K_{i,v}T_s/K_{p,v}$. Con el modelo de la Tabla~\ref{tab:motores}, el cero cancela el
+polo de la planta si $K_{i,v}=K_{p,v}(1-a)/T_s$, y $K_{p,v}$ ubica el polo dominante en $e^{-4T_s/t_s}$ con $t_s=0{,}5$~s.
+Resultan $K_{p,v}=2{,}396$ y $K_{i,v}=8{,}902$ para la rueda izquierda, y $2{,}545$ y $8{,}154$ para
+la derecha. El PI usa la velocidad filtrada por un estimador de Kalman de ganancia estacionaria
+0,4375, que llega al PC como telemetría.
+
+\subsection{Lazo de velocidad local: RST}
+El RST del firmware tiene la estructura \cite{landau06}
+\begin{equation}
+\begin{aligned}
+S_f(q^{-1})\,r_c[k]&=T(q^{-1})\,r[k],\\
+S(q^{-1})\,u[k]&=R(q^{-1})\,\bigl(r_c[k]-y[k]\bigr),
+\end{aligned}
+\label{eq:rst}
+\end{equation}
+con $S=1-q^{-1}$ (acción integral), $R=r_0+r_1q^{-1}$ y un prefiltro $T/S_f$ de la referencia. Con la
+planta \eqref{eq:motor}, $A=1-a\,q^{-1}$ y $B=b\,q^{-1}$, el polinomio característico es
+\begin{equation}
+AS+BR=1+(b\,r_0-1-a)\,q^{-1}+(a+b\,r_1)\,q^{-2}=P(q^{-1}),
+\label{eq:diofantica}
+\end{equation}
+y, dado $P=1+p_1q^{-1}+p_2q^{-2}$, la ecuación diofántica tiene solución única
+$r_0=(p_1+1+a)/b$ y $r_1=(p_2-a)/b$. $T$ se escala para ganancia estática unitaria. Los coeficientes
+del firmware (Tabla~\ref{tab:rst}) se reconstruyen exactamente con el modelo de banco de la rueda
+derecha ($a=0{,}6236$, $b=1{,}904$): corresponden a $P=1-0{,}838\,q^{-1}+0{,}122\,q^{-2}$, con polos
+en 0,651 y 0,187 (constantes de tiempo de 46 y 12~ms), y dan ganancia estática 1 en las dos ruedas.
+El mismo $R$ se usó en las dos; para la izquierda solo se ajustó el prefiltro.
+
+\begin{table}[t]
+\centering
+\caption{Coeficientes del RST del firmware}
+\label{tab:rst}
+\begin{tabular}{lcc}
+\toprule
+ & Rueda derecha & Rueda izquierda\\
+\midrule
+$T(q^{-1})$   & $0{,}0829+0{,}0662\,q^{-1}$ & $0{,}0624+0{,}0535\,q^{-1}$\\
+$S_f(q^{-1})$ & $0{,}4127-0{,}2635\,q^{-1}$ & $0{,}4266-0{,}3107\,q^{-1}$\\
+$R(q^{-1})$   & $0{,}4127-0{,}2635\,q^{-1}$ & $0{,}4127-0{,}2635\,q^{-1}$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{Equivalencia con un PI.} Como $S=1-q^{-1}$, la realimentación del RST es
+$u[k]=u[k-1]+r_0\,e_c[k]+r_1\,e_c[k-1]$, que coincide con la forma incremental de \eqref{eq:pi},
+$u[k]=u[k-1]+K_{p,v}(e[k]-e[k-1])+K_{i,v}T_s\,e[k]$, con
+\begin{equation}
+K_{p,v}^{\mathrm{RST}}=-r_1=0{,}264,\qquad K_{i,v}^{\mathrm{RST}}=\frac{r_0+r_1}{T_s}=7{,}46 .
+\label{eq:equivalencia}
+\end{equation}
+La diferencia estructural está en el prefiltro de la referencia. La acción integral es parecida a la
+del PI remoto (7,5 frente a 8,2--8,9), pero la proporcional es unas nueve veces menor (0,26 frente a
+2,4--2,5), porque el RST se diseñó para una planta de ganancia mucho mayor.
+
+\subsection{Robustez frente a la incertidumbre de la ganancia}
+\label{sec:robustez}
+Como la ganancia real de los motores es incierta, se calculó el factor $g$ por el que puede
+multiplicarse la ganancia del modelo de la Tabla~\ref{tab:motores} antes de que cada lazo se vuelva
+inestable, incluyendo la medida promedio del encoder, el filtro de Kalman y el retardo en el lazo
+remoto (Tabla~\ref{tab:margenes}). El RST tolera $g=82$; el PI remoto, entre 2,7 y 3,9 con una o dos
+muestras de retardo. El valor 82 es un margen matemático del modelo nominal: con esa ganancia la
+rueda llegaría a unas 17\,000~RPM con PWM 255, algo físicamente imposible, de modo que solo indica que
+el RST no se vuelve inestable en todo el rango físico de ganancias; no es una robustez medida. El
+análisis varía solo la ganancia, aunque la constante de tiempo también difiere entre modelos (42 a
+302~ms). Con el modelo de banco ($g\approx6$ a 12) el PI es inestable y el RST estable.
+La Fig.~\ref{fig:velocidad}a muestra, por simulación con cuantización del encoder y saturación, el
+porcentaje del tiempo con el PWM en un límite: el RST no satura en todo el intervalo, mientras que el
+PI empieza a oscilar entre 0 y 255 a partir de $g\approx3{,}5$ con dos muestras de retardo y de
+$g\approx5$ con una.
+
+\begin{table}[t]
+\centering
+\caption{Factor de ganancia de la planta que vuelve inestable cada lazo}
+\label{tab:margenes}
+\begin{tabular}{lcc}
+\toprule
+Lazo & Retardo de red & $g$ crítico\\
+\midrule
+PI remoto & 0 & 6,9\\
+PI remoto & 1 muestra (20~ms) & 3,8--3,9\\
+PI remoto & 2 muestras (40~ms) & 2,7\\
+PI remoto & 9 muestras (180~ms) & 1,0\\
+RST local & -- & 82\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figuras/velocidad_escalon.pdf}
+\caption{Simulación del lazo de velocidad de la rueda derecha con la ganancia del modelo multiplicada
+por $g$, encoder de 140 cuentas y PWM saturado. (a) Porcentaje del tiempo en régimen con el PWM en 0 o
+255. (b) y (c) Escalón de 0 a 100~RPM con $g=5$: velocidad y PWM.}
+\label{fig:velocidad}
+\end{figure}
+
+\subsection{Lazo de seguimiento: PID}
+Con cada imagen nueva (unos 40~ms), el PC calcula
+\begin{equation}
+y_n[k]=-\Bigl(e_n[k]-\frac{d\,\tan\varphi[k]}{4~\text{cm}}\Bigr),
+\label{eq:y_eje}
+\end{equation}
+con $d=2$~cm configurado en el programa. Según \eqref{eq:error_cam}, llevar la medida al eje de las
+ruedas exigiría restar $L\tan\varphi$ con $L\ge18{,}5$~cm; con $d=2$~cm la corrección es parcial y
+$y_n$ es, en la práctica, la medida del punto de anticipación. El lazo es entonces un seguidor con
+punto de anticipación, no un regulador de $e_y$. Con $e=-y_n$, la corrección es
+\begin{equation}
+\Delta[k]=K_{p,l}\,e[k]+K_{i,l}\sum_{j\le k} e[j]\,\Delta t+K_{d,l}\,\dot e_f[k]+K_h\,\varphi[k],
+\label{eq:pid}
+\end{equation}
+con $\dot e_f$ la derivada filtrada. El término $K_h\varphi$ realimenta el ángulo de la línea y
+corrige la orientación. Las ganancias, ajustadas en la pista, son $K_{p,l}=8$~RPM,
+$K_{i,l}=2{,}4$~RPM/s, $K_{d,l}=0{,}5$~RPM$\cdot$s y $K_h=1$~RPM/°. $\Delta$ se satura para que cada
+rueda quede entre la velocidad mínima y la máxima configurada; la velocidad base se reduce en las
+curvas y, si se pierde la línea, la integral y la derivada se reinician.
+
+\section{Implementación}
+\label{sec:implementacion}
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.86\textwidth]{figuras/arquitectura.pdf}
+\caption{Diagrama de bloques de las dos arquitecturas comparadas; la franja gris es la red Wi-Fi.
+El lazo de seguimiento (arriba en cada panel) es igual en ambas. (a)~Remota: el PI corre en el PC, así
+que el lazo de velocidad cruza la red dos veces, con la velocidad por UDP y el PWM por HTTP. (b)~Local:
+el RST corre en el ESP32 y solo las referencias cruzan la red.}
+\label{fig:arquitectura}
+\end{figure*}
+
+La Fig.~\ref{fig:arquitectura} muestra dónde se ejecuta cada parte. RobotVision procesa unas 25
+imágenes por segundo y envía las referencias de las dos ruedas al ESP32 en un datagrama UDP. La
+latencia de la red se midió con \texttt{ping} desde el PC al ESP32 de los motores, por la misma red
+Wi-Fi: el tiempo de ida y vuelta de los paquetes ICMP fue de unos 20~ms. Esta medida incluye solo la
+red, en los dos sentidos; no incluye la captura y compresión de la imagen en la cámara, su transmisión
+ni el procesamiento en el PC, y ICMP puede tratarse distinto que UDP en el ESP32. Como estimación
+independiente, en los registros la telemetría llega al PC con una antigüedad mediana de 16~ms y
+percentil 95 de 46~ms, es decir, una a dos muestras del lazo de velocidad. Estas medidas corresponden
+al tráfico UDP; el envío del PWM del lazo remoto por HTTP, con una conexión TCP nueva en cada paso, no
+se midió, y puede tener un retardo y una variación mayores. Si el ESP32 no recibe referencias durante 500~ms, detiene los
+motores.
+
+En la arquitectura local, el ESP32 cuenta los flancos de los dos canales del encoder cada 20~ms,
+calcula la velocidad sin filtrar, con resolución $60/(\text{CPR}\,T_s)=21{,}4$~RPM, y ejecuta el RST;
+con referencias menores de 50~RPM el lazo se apaga. En la remota, el ESP32 solo aplica el PWM: el PC
+toma la velocidad filtrada de la telemetría, calcula \eqref{eq:pi} y envía el PWM con una petición
+HTTP que abre una conexión TCP nueva en cada paso; el PI se apaga con referencias menores de 65~RPM.
+El momento en que cada PWM se aplica no queda registrado, de modo que el retardo total del lazo remoto
+no se conoce con exactitud.
+
+Cuando se pierde la línea, el robot sigue un arco de búsqueda de 12~cm de radio hacia el lado del
+último giro y la acepta de nuevo cuando aparece en tres imágenes seguidas. El PC registra la medida
+de la cámara, $\Delta$, las referencias, la velocidad y el PWM de cada rueda cada 62~ms, una de cada
+tres muestras del lazo de velocidad.
+
+\section{Resultados}
+\label{sec:resultados}
+Se hicieron tres corridas con el mismo PID de seguimiento: dos con el lazo local, una en cada
+sentido, y una con el remoto. La velocidad máxima se fijó como la más alta con la que el robot
+completaba el recorrido: 180~RPM en la primera y 121~RPM en las otras dos. Para que los indicadores
+de velocidad sean comparables, se calculan solo con referencias de al menos 65~RPM, rango en el que
+los dos lazos están encendidos. El indicador de seguimiento es el desplazamiento del punto de
+anticipación, \eqref{eq:error_cam}, en los instantes en que se detecta la línea; no es el error
+lateral en $O$. La Tabla~\ref{tab:corridas} resume los resultados.
+
+\begin{table}[t]
+\centering
+\caption{Corridas en pista con el mismo PID de seguimiento}
+\label{tab:corridas}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lccc}
+\toprule
+Arquitectura del lazo de velocidad & Local & Local & Remota\\
+Sentido de giro & horario & antihor. & horario\\
+\midrule
+Duración [s] & 74 & 246 & 289\\
+Distancia recorrida [m] & 8,6 & 18,8 & 22,8\\
+Velocidad media [m/s] & 0,12 & 0,08 & 0,08\\
+Referencia máxima [RPM] & 180 & 121 & 121\\
+\midrule
+\multicolumn{4}{l}{\textit{Seguimiento}}\\
+Línea detectada [\%] & 84 & 83 & 75\\
+Pérdidas de línea por minuto & 28 & 15 & 13\\
+Duración media / máxima de pérdida [s] & 0,4 / 1,1 & 0,7 / 5,4 & 1,8 / 24\\
+Desplazamiento del punto, RMS [cm] & 2,5 & 2,2 & 2,2\\
+Desplazamiento del punto, P95 [cm] & 3,8 & 3,8 & 3,7\\
+\midrule
+\multicolumn{4}{l}{\textit{Velocidad (referencia $\ge$ 65~RPM)}}\\
+Error de velocidad RMS [RPM] & 56 & 41 & 78\\
+PWM en 0 / en 255 [\%] & 4,2 / 0,6 & 7,6 / 1,2 & 30 / 17\\
+Cambio de PWM entre muestras, RMS & 24 & 17 & 109\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Con el lazo local, el PWM varía de forma continua y estuvo en un límite entre el 5 y el 9~\% del
+tiempo; con el remoto, el 47~\%, y el cambio RMS entre dos muestras del registro fue de 109 unidades,
+contra 17 a 24. La diferencia persiste al restringir el análisis a referencias de 65~RPM o más, que
+están por encima de los dos umbrales de apagado (50 y 65~RPM). La Fig.~\ref{fig:tramo}
+muestra un tramo de 10~s de cada caso: con el lazo remoto, la rueda alterna entre detenida y más de
+150~RPM con una referencia cercana a 100~RPM. En todas las corridas la línea se recuperó tras cada
+pérdida, pero con el lazo remoto las pérdidas fueron más largas (hasta 24~s).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figuras/tramo_real.pdf}
+\caption{Tramo de 10~s de dos corridas con el mismo PID de seguimiento (rueda izquierda). Izquierda:
+lazo local (RST). Derecha: lazo remoto (PI). Arriba, referencia y velocidad medida; abajo, PWM.}
+\label{fig:tramo}
+\end{figure}
+
+\section{Análisis}
+\label{sec:analisis}
+\textit{Qué se compara.} Las dos arquitecturas difieren en más de una variable
+(Tabla~\ref{tab:diferencias}). Con estas corridas no es posible atribuir la diferencia a una sola de
+ellas; los resultados comparan dos arquitecturas completas, no la estructura RST frente a la PI. La
+equivalencia \eqref{eq:equivalencia} muestra además que, en realimentación, ambas son leyes PI.
+
+\begin{table}[t]
+\centering
+\caption{Diferencias entre las dos arquitecturas comparadas}
+\label{tab:diferencias}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcc}
+\toprule
+ & Remota & Local\\
+\midrule
+Dónde se ejecuta & PC & ESP32\\
+Velocidad realimentada & filtrada (Kalman) & cruda\\
+Envío del PWM & HTTP por Wi-Fi & local\\
+Retardo de red en el lazo & 1--2 muestras & no\\
+$K_{p,v}$ / $K_{i,v}$ equivalentes & 2,4--2,5 / 8,2--8,9 & 0,26 / 7,5\\
+Modelo de diseño & robot (Tabla~\ref{tab:motores}) & banco, 1500~RPM\\
+Apagado del lazo & $<65$~RPM & $<50$~RPM\\
+Corridas & 1 & 2\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{Por qué oscila el lazo remoto.} Con el modelo del robot, el PI remoto solo se vuelve
+inestable con unos 180~ms de retardo (Tabla~\ref{tab:margenes}). El \texttt{ping} y la telemetría
+indican una a dos muestras de retardo en el tráfico UDP, pero el retardo completo del lazo remoto, que
+incluye una conexión TCP nueva por paso, no se midió, así que el retardo no puede descartarse. Otra
+explicación compatible con los datos es una ganancia de los motores mayor que la del modelo: el
+modelo de banco tiene una ganancia de 6 a
+12 veces la del modelo del robot; el modelo provisional subestima la velocidad con PWM bajo
+(Fig.~\ref{fig:validacion}), lo que indica una ganancia incremental mayor en ese rango; y un ajuste
+de la respuesta en lazo cerrado de las ruedas con RST sobre la telemetría dio una constante de
+tiempo de 0,19 a 0,20~s (FIT de 25 a 45~\%), más rápida que los 0,5~s que predice el modelo
+provisional. Con $g=6$, la simulación da el 16~\% del tiempo con el PWM en un límite con una muestra de
+retardo y el 44~\% con dos, del orden del 47~\% medido. El RST, con una ganancia
+proporcional nueve veces menor, tolera ese rango con amplio margen. Una diferencia de 6 a 12 veces es grande para motores del mismo tipo: con
+0,8~RPM/PWM, el modelo del robot predice unas 210~RPM con PWM 255, frente a 3000~RPM nominales sin
+carga, por lo que antes de tratarla como incertidumbre física debe descartarse un error de unidades,
+de cuentas por vuelta o de la relación de la caja. Ninguna de las dos explicaciones está demostrada:
+distinguirlas requiere identificar los motores en lazo abierto y medir el retardo de cada paso del
+lazo remoto.
+
+\textit{Cuantización del encoder.} A 65, 100 y 180~RPM el encoder cuenta 3, 4,7 y 8,4 flancos por
+periodo, con una resolución relativa del 33, 21 y 12~\%. Una cuenta de diferencia mueve el PWM
+$21{,}4\,K_{p,v}$: unas 5,6 unidades con el RST y unas 52 con el PI remoto, que el filtro de Kalman
+reduce a unas 23 a costa de añadir retardo. La medición por tiempo entre flancos o por el método M/T
+reduciría este ruido sin filtrar \cite{anuchin19,pop22,vazquez20}.
+
+\textit{Interacción de los lazos.} La constante de tiempo del lazo local en lazo cerrado está entre
+0,2 y 0,5~s (ancho de banda de 2 a 5~rad/s). Para estimar el ancho de banda del lazo de seguimiento se
+linealizó la cinemática alrededor de una línea recta, con ángulos pequeños. Por \eqref{eq:delta}, la
+corrección hace girar el robot a $\Delta/47{,}7$~rad/s; el error de orientación es la integral de ese
+giro y el lateral, la integral de $v\,e_\theta$. Con \eqref{eq:error_cam}, \eqref{eq:y_eje} y
+\eqref{eq:pid}, tomando $\varphi\approx e_\theta$, el lazo de velocidad como un primer orden de
+constante $\tau$ y un retardo de medida $T_d$, la ganancia de lazo abierto es
+\begin{equation}
+G(s)=\frac{\Bigl[C(s)\,\dfrac{v/s+L-d}{4~\text{cm}}+57{,}3\,K_h\Bigr]e^{-sT_d}}{47{,}7\,s\,(\tau s+1)},
+\label{eq:lazo_seg}
+\end{equation}
+con $C(s)=K_{p,l}+K_{i,l}/s+K_{d,l}\,s$ y el factor 57,3 porque $\varphi$ entra en grados. Con
+$L$ de 18,5 a 21,7~cm (el punto de anticipación está a unos 3~cm de la fila inferior de la imagen
+corregida, con la escala longitudinal aproximada), $v$ de 15 a 23~cm/s (121 a 180~RPM de base),
+$T_d=50$~ms (un cuadro más la red en un sentido) y las ganancias de la pista, el lazo cruza 0~dB entre
+1,5 y 1,9~rad/s, con un margen de fase de 48° a 53° si $\tau=0{,}2$~s y de 28° a 34° si
+$\tau=0{,}5$~s. En el modelo, sin el término $K_h\varphi$ el margen cae por debajo de 26° y llega a ser
+negativo con $\tau=0{,}5$~s y la velocidad mayor, lo que sugiere que la realimentación del ángulo
+aporta la mayor parte del amortiguamiento; confirmarlo requiere corridas con distintos valores de
+$K_h$.
+El ancho de banda del lazo de velocidad es solo de 1,1 a 3,3 veces el del seguimiento, por debajo de
+las 5 a 10 veces que se recomiendan en un diseño en cascada \cite{astrom06}, de modo que el retraso de
+las ruedas no es despreciable para el lazo externo: con el lazo de velocidad lento el margen baja a unos
+30°, lo que es coherente con las oscilaciones en las curvas. Un lazo de velocidad más rápido
+permitiría subir las ganancias del seguimiento. El análisis es aproximado: no incluye la curvatura de
+la pista, la saturación de $\Delta$, el filtro de la derivada ni la variación de la velocidad base, y
+no se validó con datos; el cálculo está en el repositorio (\texttt{lazo\_seguimiento.py}).
+
+\textit{Seguimiento.} El desplazamiento RMS del punto de anticipación fue parecido en las tres
+corridas, pero se calcula solo con la línea detectada, de modo que excluye entre el 16 y el 25~\% del
+tiempo, precisamente cuando el seguimiento es peor. Las pérdidas de línea diferencian mejor las
+arquitecturas: con la remota fueron menos frecuentes pero mucho más largas. El desplazamiento P95 de
+3,7 a 3,8~cm está cerca del borde del campo visible (4~cm), lo que explica las salidas de la línea en
+curvas cerradas.
+
+\textit{Limitaciones.} Hay tres corridas, una sola con el lazo remoto, con sentido de giro y velocidad
+máxima distintos; los indicadores no tienen estimación de variabilidad entre corridas. El registro a
+62~ms puede ocultar oscilaciones más rápidas. El seguimiento se mide con la misma cámara que
+realimenta el control, sin una referencia externa. Los experimentos necesarios son: 5 a 10 corridas
+por configuración en las mismas condiciones; un PI en el ESP32 y el RST en el PC, para separar el
+efecto de la ubicación del de la sintonización; la medición del retardo de cada paso con marcas de
+tiempo; la identificación de los motores en lazo abierto; el registro de todas las muestras en el
+ESP32; y una cámara cenital como referencia de la posición.
+
+\section{Guía de replicación}
+La ruta seguida, resumida en lo que conviene verificar en cada etapa:
+\begin{enumerate}
+\item \textit{Integración de hardware y comunicaciones.} Medir las cuentas por vuelta de cada encoder
+girando la rueda diez vueltas a mano, y comprobar qué motor corresponde a cada rueda y el signo de
+cada encoder antes de cerrar cualquier lazo.
+\item \textit{Identificación.} Identificar en lazo abierto, con la misma batería, el mismo driver y el
+robot sobre la pista, con varias amplitudes de PWM. En este proyecto, el banco y la pista dieron
+ganancias que difieren hasta doce veces.
+\item \textit{Lazo de velocidad.} Calcular la resolución $60/(\text{CPR}\,T_s)$ antes de elegir las
+ganancias, cerrar el lazo en el microcontrolador y calcular cuánto error de ganancia tolera el
+diseño, no solo si es estable con el modelo nominal.
+\item \textit{Detección de la línea.} Calibrar la homografía con una cuadrícula y ajustar el umbral a
+la iluminación de la pista, o usar un umbral adaptativo al histograma con un criterio de validez.
+\item \textit{Lazo de seguimiento.} Ajustar primero $K_{p,l}$ y $K_h$ a baja velocidad, después
+$K_{i,l}$ y $K_{d,l}$, reducir la velocidad base en las curvas y definir qué hace el robot cuando
+pierde la línea.
+\item \textit{Validación.} Registrar todas las señales con marcas de tiempo, repetir cada
+configuración varias veces y reportar los indicadores de la Tabla~\ref{tab:corridas}.
+\end{enumerate}
+
+\section{Conclusiones}
+\begin{itemize}
+\item Se construyó un robot seguidor de línea con cámara por unos 110~USD sin contar el PC, con el
+procesamiento visual en el PC y el control repartido entre el PC y un microcontrolador.
+\item El procesamiento de imagen extrae el eje central de la cinta y mide posición y ángulo de un
+punto de anticipación. La evaluación sobre videos de la cámara mostró que un umbral fijo depende de
+la iluminación y que ningún umbral global evita las falsas detecciones en cuadros sin cinta.
+\item El RST del firmware equivale en realimentación a un PI incremental con una ganancia proporcional
+nueve veces menor que la del PI remoto; la diferencia está en la sintonización y en el prefiltro.
+\item Con el mismo PID de seguimiento, la arquitectura local mantuvo el PWM en sus límites entre el 5
+y el 9~\% del tiempo, contra el 47~\% de la remota, con menor error de velocidad (41 a 56 contra
+78~RPM) y pérdidas de línea más cortas.
+\item Con el modelo nominal, el PI remoto se vuelve inestable si la ganancia de los motores es de
+2,7 a 3,9 veces la del modelo, y el RST no lo hace en el rango físico. Se plantea como hipótesis que
+la oscilación del lazo remoto proviene de la discrepancia entre modelos (de 6 a 12 veces), del
+retardo del envío por HTTP, que no se midió, o de ambos; distinguirlos requiere identificación en
+lazo abierto y medición del retardo completo.
+\item Con tres corridas, los resultados comparan arquitecturas completas y no permiten separar el
+efecto de la ubicación del controlador del de su sintonización; los experimentos de la
+Sección~\ref{sec:analisis} son el siguiente paso.
+\end{itemize}
+
+\section*{Agradecimientos}
+\pend{opcional.}
+
+\bibliographystyle{IEEEtran}
+\begin{thebibliography}{99}
+\bibitem{mondada09} F.~Mondada \emph{et al.}, ``The e-puck, a robot designed for education in
+engineering,'' en \emph{Proc. 9th Conf. Autonomous Robot Systems and Competitions}, Castelo Branco,
+Portugal, 2009, pp.~59--65.
+\bibitem{paull17} L.~Paull \emph{et al.}, ``Duckietown: An open, inexpensive and flexible platform for
+autonomy education and research,'' en \emph{Proc. IEEE Int. Conf. Robotics and Automation (ICRA)},
+2017, pp.~1497--1504, doi: 10.1109/ICRA.2017.7989179.
+\bibitem{samak23} T.~Samak, C.~Samak, S.~Kandhasamy, V.~Krovi y M.~Xie, ``AutoDRIVE: A comprehensive,
+flexible and integrated digital twin ecosystem for autonomous driving research \& education,''
+\emph{Robotics}, vol.~12, n.º~3, art.~77, 2023, doi: 10.3390/robotics12030077.
+\bibitem{shahi26} J.~Shahi, A.~Shah y A.~S.~M.~A.~S. Akib, ``LineMaster Pro: A low-cost intelligent
+line following robot with PID control and ultrasonic obstacle avoidance for educational robotics,''
+arXiv:2603.13907, 2026, doi: 10.48550/arXiv.2603.13907.
+\bibitem{hespanha07} J.~P. Hespanha, P.~Naghshtabrizi y Y.~Xu, ``A survey of recent results in
+networked control systems,'' \emph{Proc. IEEE}, vol.~95, n.º~1, pp.~138--162, 2007, doi: 10.1109/JPROC.2006.887288.
+\bibitem{branz20} F.~Branz, R.~Antonello, L.~Schenato, F.~Tramarin y S.~Vitturi, ``Time-critical
+wireless networked embedded systems: Feasibility and experimental assessment,'' \emph{IEEE Trans.
+Ind. Informat.}, vol.~16, n.º~12, pp.~7732--7742, 2020, doi: 10.1109/TII.2020.2992990.
+\bibitem{vazquez20} Y.~Vázquez-Gutiérrez, D.~L. O'Sullivan y R.~C. Kavanagh, ``Small-signal modeling
+of the incremental optical encoder for motor control,'' \emph{IEEE Trans. Ind. Electron.}, vol.~67,
+n.º~5, pp.~3452--3461, 2020, doi: 10.1109/TIE.2019.2916307.
+\bibitem{varela24} J.~Varela-Aldás y G.~Palacios-Navarro, ``A ROS-based open tool for controlling an
+educational mobile robot,'' \emph{Int. J. Online Biomed. Eng.}, vol.~20, n.º~1, pp.~23--39, 2024,
+doi: 10.3991/ijoe.v20i01.46573.
+\bibitem{capaldi24} E.~I. Capaldi, ``A low-cost wireless extension for object detection and data
+logging for educational robotics using the ESP-NOW protocol,'' \emph{PeerJ Comput. Sci.}, vol.~10,
+art.~e1826, 2024, doi: 10.7717/peerj-cs.1826.
+\bibitem{farkh23} R.~Farkh y K.~Aljaloud, ``Vision navigation based PID control for line tracking
+robot,'' \emph{Intell. Autom. Soft Comput.}, vol.~35, n.º~1, pp.~901--911, 2023, doi: 10.32604/iasc.2023.027614.
+\bibitem{farkh21} R.~Farkh, M.~T. Quasim, K.~Al~jaloud, S.~Alhuwaimel y S.~T. Siddiqui, ``Computer
+vision-control-based CNN-PID for mobile robot,'' \emph{Comput. Mater. Continua}, vol.~68, n.º~1,
+pp.~1065--1079, 2021, doi: 10.32604/cmc.2021.016600.
+\bibitem{nguyen26} V.~D. Nguyen y T.~Chosa, ``Latency characterization in real-time robot supervision
+via network camera system,'' \emph{Eng. Agric. Environ. Food}, vol.~19, n.º~1, pp.~60--70, 2026, doi:
+10.37221/eaef.19.1\_60.
+\bibitem{anuchin19} A.~Anuchin, A.~Dianov y F.~Briz, ``Synchronous constant elapsed time speed
+estimation using incremental encoders,'' \emph{IEEE/ASME Trans. Mechatronics}, vol.~24, n.º~4,
+pp.~1893--1901, 2019, doi: 10.1109/TMECH.2019.2928950.
+\bibitem{pop22} A.~A. Pop, ``Incremental encoder speed acquisition using an STM32 microcontroller and
+NI ELVIS,'' \emph{Sensors}, vol.~22, n.º~14, art.~5127, 2022, doi: 10.3390/s22145127.
+\bibitem{astrom06} K.~J. Åström y T.~Hägglund, \emph{Advanced PID Control}. Research Triangle Park,
+NC, EE.~UU.: ISA, 2006.
+\bibitem{landau06} I.~D. Landau y G.~Zito, \emph{Digital Control Systems: Design, Identification and
+Implementation}. Londres, Reino Unido: Springer, 2006.
+\bibitem{astrom97} K.~J. Åström y B.~Wittenmark, \emph{Computer-Controlled Systems: Theory and Design},
+3.ª ed. Upper Saddle River, NJ, EE.~UU.: Prentice Hall, 1997.
+\bibitem{siegwart11} R.~Siegwart, I.~R. Nourbakhsh y D.~Scaramuzza, \emph{Introduction to
+Autonomous Mobile Robots}, 2.ª ed. Cambridge, MA, EE.~UU.: MIT Press, 2011.
+\bibitem{kanayama90} Y.~Kanayama, Y.~Kimura, F.~Miyazaki y T.~Noguchi, ``A stable tracking
+control method for an autonomous mobile robot,'' en \emph{Proc. IEEE Int. Conf. Robotics and
+Automation}, Cincinnati, OH, EE.~UU., 1990, pp.~384--389, doi: 10.1109/ROBOT.1990.126006.
+\bibitem{opencv} G.~Bradski, ``The OpenCV library,'' \emph{Dr. Dobb's J. Software Tools}, 2000.
+\end{thebibliography}
+
+\end{document}

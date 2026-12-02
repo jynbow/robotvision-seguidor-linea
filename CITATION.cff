@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "Si usa este material, cite el artículo asociado."
+title: "Robot seguidor de línea de bajo costo con visión artificial y control distribuido"
+authors:
+  - family-names: "Martínez González"
+    given-names: "John Alejandro"
+    affiliation: "Escuela Colombiana de Ingeniería Julio Garavito"
+  - family-names: "Cárdenas Bernal"
+    given-names: "Nicolás"
+    affiliation: "Escuela Colombiana de Ingeniería Julio Garavito"
+license: MIT
+date-released: 2026-12-02
